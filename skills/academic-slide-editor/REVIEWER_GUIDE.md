@@ -1,4 +1,4 @@
-# 复核指南（v4.1.3）
+# 复核指南（v7.0.0）
 
 按[样例命令](examples/minimal-demo/README.md)或单元测试构建合成稿，先打开修订后的 `.pptx`，再核对 `slide-diff-report.md`、`slide-diff-ledger.json` 与 `page-audit.json`。
 

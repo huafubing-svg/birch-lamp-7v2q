@@ -9,11 +9,11 @@ description: >-
   consistent 95pct CIs, LOO sensitivity, and clean Markdown + output_contract reporting.
 license: MIT
 metadata:
-  version: "6.1.0"
+  version: "7.0.0"
   compatibility: "Python 3.9+ standard library with sqlite3; optional NumPy and SciPy"
 ---
 
-# 科研统计分析与结果解读引擎（v6.1.0）
+# 科研统计分析与结果解读引擎（v7.0.0）
 
 先明确**独立观测单位**、主要结局、对照方向、研究设计（随机实验 vs 观察性数据）与可解释边界，将每条结论绑定至可复现的 `analysis_id`、原始分母及效应量 95% CI。
 
@@ -33,8 +33,8 @@ cp "$WORK/stats-spec.starter.json" "$SPEC"
 ## 二、前提检验决策树、效应区间与解读护栏
 
 1. **两组与多组**：`two_group_comparison` 先检 Shapiro-Wilk 与中位数 Levene，近似正态首选 **Welch $t$**、偏态/小样本首选精确 DP **MWU**（共享 Decimal 枢轴中心化防 $10^{11}$–$4\times 10^{15}$ 平移失真，输出均值/中位数差 95% CI、Hedges' $g$ 与 `sensitivity_iqr: true`）；`multi_group_comparison` 自动运行 ANOVA / Welch ANOVA（$\eta^2$ 95% CI）与 Kruskal-Wallis（$\varepsilon^2$ 95% CI），附 Holm 两两事后表（Welch、MWU 及 **Dunn `p_dunn_holm`**）。
-2. **配对、分类与回归**：`paired_t`/`paired_sign` 支持宽表（`x_col`/`y_col`）与长表（`pair_id`/`condition_col`/`before_level`/`after_level`），精确 Decimal 差分并报非平局 `n_nonzero` 及 Clopper-Pearson 95% CI；2×2 `categorical_chi2`/`binary_comparison`/`proportion_test` 报 Fisher 精确检验、**Newcombe-Wilson RD 95% CI**、**Woolf/Haldane OR 95% CI** 与 RR 95% CI（R×C 报 Cramér $V$ 95% CI）；`correlation` 双报 Pearson/Spearman CI；`ols_regression` 报 $R^2$ 95% CI、**AIC/BIC**、**Cook's $D$ max 与强影响点数（$>4/n$）**、VIF、Breusch-Pagan、残差正态性及 **HC3-vs-OLS 显著性翻转检查**。
-3. **多重比较、留一敏感性与科学护栏**：按 `family_id` 同步输出 **Holm (`p_value_holm`)** 与 **BH (`p_value_bh`)**；$n \le 200$ 自动跑非阻断 `leave_one_out_sensitivity`。观察性数据严禁“证明/直接导致”等因果断语；区分统计显著与实际意义（可配 `practical_threshold`）；显式披露小样本、缺失剔除与假设违背。
+2. **配对、分类与回归**：`paired_t`/`paired_sign` 支持宽表（`x_col`/`y_col`）与长表（`pair_id`/`condition_col`/`before_level`/`after_level`），精确 Decimal 差分并报非平局 `n_nonzero` 及 Clopper-Pearson 95% CI；2×2 `categorical_chi2`/`binary_comparison`/`proportion_test` 报 Fisher 精确检验、**Newcombe-Wilson RD 95% CI**、**Woolf/Haldane OR 95% CI** 与 RR 95% CI（R×C 报 Cramér $V$ 95% CI）；`correlation` 双报 Pearson/Spearman CI；`ols_regression` 报 $R^2$ 95% CI、**Adj $R^2$/RMSE/AIC/BIC**、**Cook's $D > 4/n$ 强影响点剔除复算 (`sensitivity_without_influential`)**、**Ramsey RESET-2 非线性检验**、VIF、Breusch-Pagan、残差正态性及 **HC3 95% CI 与 OLS 显著性翻转检查**。
+3. **多重比较、去重/留一敏感性与七维审计**：按 `family_id` 同步输出 **Holm (`p_value_holm`)** 与 **BH (`p_value_bh`)**；源表含精确重复行时自动输出 `sensitivity_deduplicated` 并列对照；$n \le 200$ 自动跑非阻断 `leave_one_out_sensitivity`；自动记录 SQLite `PRAGMA` 字段类型、单位声明与运行环境/随机种子复现信息（七维质检表）。观察性数据严禁“证明/直接导致”等因果断语；区分统计显著与实际意义（可配 `practical_threshold`）。
 
 ## 三、最小可执行规格（`$SPEC`）
 

@@ -46,7 +46,7 @@ import native_deck as native
 import evidence
 import editor as specialist
 
-ENGINE_VERSION = "6.1.0"
+ENGINE_VERSION = "7.0.0"
 DEFAULT_PPTX_NAME = "academic-presentation.pptx"
 
 
@@ -318,7 +318,25 @@ def audit_deck(path, spec, inp, preview):
                 issues.append("master, layout or theme changed; inspect page-audit")
     elif editing:
         issues.append("missing starting deck")
-    planned = {int(sl.get("slide_number", i)): sl for i, sl in enumerate(spec["slides"], 1)}
+    planned_all = {int(sl.get("slide_number", i)): sl for i, sl in enumerate(spec["slides"], 1)}
+    deleted_src = {int(sl["slide_number"]) for sl in spec["slides"] if sl.get("action") == "delete"}
+    orig_count = len(old.slides) if (editing and old) else 0
+    # Map final 1-based page number -> original 1-based page number (None for appended slides)
+    final_to_orig = {}
+    if editing and old:
+        kept_orig = [i for i in range(1, orig_count + 1) if i not in deleted_src]
+        for fin_i, orig_i in enumerate(kept_orig, 1):
+            final_to_orig[fin_i] = orig_i
+    planned = {}
+    for i, sl in enumerate(spec["slides"], 1):
+        if sl.get("action") == "delete":
+            continue
+        sn = int(sl.get("slide_number", i))
+        if editing and sl.get("action") != "append":
+            fin_n = sn - sum(1 for d in deleted_src if d < sn)
+            planned[fin_n] = sl
+        else:
+            planned[sn] = sl
     minutes = float(spec.get("time_budget_minutes") or 0)
 
     def signature(sl):
@@ -326,6 +344,7 @@ def audit_deck(path, spec, inp, preview):
 
     for n, sl in enumerate(doc.slides, 1):
         item = planned.get(n, {})
+        orig_n = final_to_orig.get(n)
         page = dict(
             page=n,
             layout=sl.slide_layout.name,
@@ -336,8 +355,8 @@ def audit_deck(path, spec, inp, preview):
             sources=item.get("source_anchors", []),
             figures=[sh.name for sh in sl.shapes if native.is_picture(sh)],
         )
-        if editing and old and n <= len(old.slides) and n not in planned:
-            page["untouched_xml"] = signature(sl) == signature(old.slides[n - 1])
+        if editing and old and orig_n is not None and n not in planned:
+            page["untouched_xml"] = signature(sl) == signature(old.slides[orig_n - 1])
             if not page["untouched_xml"]:
                 issues.append(f"p{n}: untouched slide XML changed")
         if item and not editing:
@@ -363,8 +382,8 @@ def audit_deck(path, spec, inp, preview):
             ):
                 page.setdefault("outside", []).append(sh.name)
         if page.get("outside") and not (editing and page.get("untouched_xml")):
-            if editing and old and n <= len(old.slides):
-                existing = {sh.shape_id: native.bounds(sh) for sh in old.slides[n - 1].shapes}
+            if editing and old and orig_n is not None:
+                existing = {sh.shape_id: native.bounds(sh) for sh in old.slides[orig_n - 1].shapes}
                 if any(
                     sh.name in page["outside"] and existing.get(sh.shape_id) != native.bounds(sh)
                     for sh in sl.shapes
@@ -1405,6 +1424,79 @@ def cmd_build(args: argparse.Namespace) -> int:
                  for i, sl in enumerate(saved.slides, 1)]
         quality = dict(pages=pages, issues=[], audit_unavailable=str(exc),
                        template_parts=0, template_parts_changed=[])
+
+    # Guarded touched-page-only auto-reverting fixfit (NEVER touches untouched slides in edit_existing!)
+    fixfit_summary: dict[str, Any] = {"attempted": False, "kept": False, "reverted": False, "flagged_pages": []}
+    if (
+        preview_info.get("pdf_rendered")
+        and quality.get("pdf_geometry_summary", {}).get("available")
+        and spec.get("auto_fixfit", True)
+    ):
+        if spec.get("mode") == "edit_existing":
+            eligible_pages = {
+                int(d.get("final_slide_number") or d["slide_number"])
+                for d in diffs
+                if d.get("action") in ("localized_update", "added_slide")
+            }
+        else:
+            eligible_pages = set(range(1, actual_slides + 1))
+
+        def _geom_defects(qual_obj: dict[str, Any], scope: set[int]) -> int:
+            tot = 0
+            for pg in qual_obj.get("pages", []):
+                if pg.get("page") in scope and isinstance(pg.get("pdf_geometry"), dict):
+                    g = pg["pdf_geometry"]
+                    tot += int(g.get("clipped_body_text_count", 0)) + len(g.get("text_overlaps", [])) + len(g.get("text_image_overlaps", []))
+            return tot
+
+        flagged_ff = [
+            pg["page"]
+            for pg in quality.get("pages", [])
+            if pg.get("page") in eligible_pages
+            and isinstance(pg.get("pdf_geometry"), dict)
+            and (
+                pg["pdf_geometry"].get("clipped_body_text_count", 0) > 0
+                or pg["pdf_geometry"].get("text_overlaps")
+                or pg["pdf_geometry"].get("text_image_overlaps")
+            )
+        ]
+        if flagged_ff:
+            before_defects = _geom_defects(quality, eligible_pages)
+            pre_pptx_bytes = pptx_path.read_bytes()
+            pre_pdf_bytes = (output_dir / preview_info["pdf_file"]).read_bytes() if preview_info.get("pdf_file") and (output_dir / preview_info["pdf_file"]).is_file() else None
+            try:
+                ff_meta = native.apply_touched_fixfit(pptx_path, flagged_ff)
+                if ff_meta.get("pages_touched"):
+                    cand_prev = _try_render_previews(pptx_path, output_dir, skip=False)
+                    cand_qual = audit_deck(pptx_path, spec, input_dir, cand_prev)
+                    after_defects = _geom_defects(cand_qual, eligible_pages)
+                    if after_defects < before_defects:
+                        preview_info = cand_prev
+                        quality = cand_qual
+                        saved = Presentation(str(pptx_path))
+                        for rec in diffs:
+                            fin_n = int(rec.get("final_slide_number") or rec["slide_number"])
+                            if rec.get("action") == "localized_update" and fin_n in ff_meta["pages_touched"]:
+                                rec["after_sha256"] = native.snapshot(saved.slides[fin_n - 1])
+                                rec["fixfit_applied"] = True
+                        fixfit_summary = {
+                            "attempted": True, "kept": True, "reverted": False,
+                            "flagged_pages": flagged_ff, "defects_before": before_defects,
+                            "defects_after": after_defects, **ff_meta,
+                        }
+                    else:
+                        pptx_path.write_bytes(pre_pptx_bytes)
+                        if pre_pdf_bytes is not None and preview_info.get("pdf_file"):
+                            (output_dir / preview_info["pdf_file"]).write_bytes(pre_pdf_bytes)
+                        fixfit_summary = {
+                            "attempted": True, "kept": False, "reverted": True,
+                            "flagged_pages": flagged_ff, "defects_before": before_defects,
+                            "defects_after": after_defects, **ff_meta,
+                        }
+            except Exception as ff_exc:
+                pptx_path.write_bytes(pre_pptx_bytes)
+                warnings.append(f"fixfit_reverted:{ff_exc}")
+    quality["fixfit_summary"] = fixfit_summary
     try:
         specialist.review(saved, spec, input_dir, diffs)
     except Exception as exc:
@@ -1648,10 +1740,14 @@ def cmd_build(args: argparse.Namespace) -> int:
         )
     elif spec["mode"] == "edit_existing":
         touched = [str(d["slide_number"]) for d in diffs if d["action"] == "localized_update"]
+        added = sum(1 for d in diffs if d["action"] == "added_slide")
+        deleted = sum(1 for d in diffs if d["action"] == "deleted_slide")
+        kept_n = max(0, actual_slides - len(touched) - added)
         summary = (
             f"成稿共 {actual_slides} 页。"
             + ("修订第 " + "、".join(touched) + " 页。" if touched else "")
-            + f"新增 {len(diffs) - len(touched)} 页，保留 {actual_slides - len(diffs)} 页原稿。"
+            + (f"删除 {deleted} 页。" if deleted else "")
+            + f"新增 {added} 页，保留 {kept_n} 页原稿。"
         )
     else:
         summary = f"已生成 {actual_slides} 页可编辑演示文稿。"
@@ -1688,6 +1784,10 @@ def cmd_build(args: argparse.Namespace) -> int:
             lines.extend([f"## 第 {d['slide_number']} 页", d.get("reason", ""), ""])
             if d["action"] == "added_slide":
                 lines.append("新增页　" + d["after_title"])
+            elif d["action"] == "deleted_slide":
+                lines.append("已删除原第 " + str(d["slide_number"]) + " 页　" + str(d.get("before_title", "")))
+            elif d["action"] == "unchanged_verified":
+                lines.append("已核对无需改动，原页 XML 保持不变。")
             for op in d.get("operations", []):
                 label = op.get("shape_name", "演讲备注")
                 if "cell" in op and isinstance(op["cell"], list):
@@ -1754,6 +1854,7 @@ def cmd_build(args: argparse.Namespace) -> int:
             "png_count": len(preview_info.get("png_previews", [])),
             "contact_sheet": "deck_contact_sheet.png" if (output_dir / "deck_contact_sheet.png").is_file() else None,
             "pdf_geometry_summary": quality.get("pdf_geometry_summary", {"available": False, "pages_audited": 0}),
+            "fixfit_summary": quality.get("fixfit_summary", {"attempted": False}),
         },
         "slides_plan": slides_spec,
         "change_records": diffs,

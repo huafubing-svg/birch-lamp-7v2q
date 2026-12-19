@@ -52,7 +52,7 @@ from core_guardrails import (
     write_text_lf,
 )
 
-ENGINE_VERSION = "6.1.0"
+ENGINE_VERSION = "7.0.0"
 SVG_NS = "http://www.w3.org/2000/svg"
 XLINK_NS = "http://www.w3.org/1999/xlink"
 ET.register_namespace("", SVG_NS)
@@ -1059,11 +1059,12 @@ def _extract_term_map(rows: list[dict[str, Any]]) -> dict[str, str]:
         return out
     headers = [h for h in rows[0].keys() if h]
     src_keys = (
-        "old", "source", "source_term", "variant", "variants", "alias", "aliases",
-        "from", "before", "raw", "raw_term", "nonstandard", "non_standard", "original", "incorrect", "term",
+        "old", "old_term", "source", "source_term", "variant", "variants", "alias", "aliases",
+        "synonym", "synonyms", "from", "before", "raw", "raw_term", "nonstandard", "non_standard",
+        "non_canonical", "original", "incorrect", "term",
     )
     tgt_keys = (
-        "new", "target", "target_term", "canonical", "canonical_term", "to", "after",
+        "new", "new_term", "target", "target_term", "canonical", "canonical_term", "to", "after",
         "standard", "standard_term", "preferred", "preferred_term", "replacement", "correct",
     )
     sk = next((h for h in headers if h.strip().lower() in src_keys), headers[0] if len(headers) >= 2 else None)
@@ -1514,19 +1515,41 @@ def harmonize(
     conn_hex = _norm_color(str(_style_value(style, "connector_color", "arrow_color", default="") or ""))
 
     font_sizes = style.get("font_sizes") if isinstance(style.get("font_sizes"), dict) else {}
+    typo = style.get("typography") if isinstance(style.get("typography"), dict) else {}
     role_fs = {
-        "subtitle": _style_value(style, "subtitle_font_size", "subtitle_size") or font_sizes.get("subtitle"),
-        "title": _style_value(style, "title_font_size", "title_size") or font_sizes.get("title"),
-        "axis": _style_value(style, "axis_font_size", "axis_size") or font_sizes.get("axis"),
-        "tick": _style_value(style, "tick_font_size", "tick_size") or font_sizes.get("tick"),
-        "legend": _style_value(style, "legend_font_size", "legend_size") or font_sizes.get("legend"),
-        "caption": _style_value(style, "caption_font_size", "caption_size") or font_sizes.get("caption"),
-        "label": _style_value(style, "label_font_size", "node_title_size") or font_sizes.get("label"),
+        "subtitle": _style_value(style, "subtitle_font_size", "subtitle_size") or font_sizes.get("subtitle") or typo.get("subtitle_size"),
+        "title": _style_value(style, "title_font_size", "title_size") or font_sizes.get("title") or typo.get("title_size"),
+        "axis": _style_value(style, "axis_font_size", "axis_size") or font_sizes.get("axis") or typo.get("axis_size"),
+        "tick": _style_value(style, "tick_font_size", "tick_size") or font_sizes.get("tick") or typo.get("tick_size"),
+        "legend": _style_value(style, "legend_font_size", "legend_size") or font_sizes.get("legend") or typo.get("legend_size"),
+        "caption": _style_value(style, "caption_font_size", "caption_size") or font_sizes.get("caption") or typo.get("caption_size"),
+        "label": (
+            _style_value(style, "label_font_size", "node_title_size", "body_font_size", "font_size")
+            or font_sizes.get("label")
+            or font_sizes.get("body")
+            or typo.get("label_size")
+            or typo.get("body_size")
+        ),
     }
     marker_els: set[ET.Element] = set()
-    for mk in root.iter():
-        if mk.tag.split("}")[-1] == "marker":
-            marker_els.update(mk.iter())
+    defs_els: set[ET.Element] = set()
+    for el_d in root.iter():
+        tl = el_d.tag.split("}")[-1]
+        if tl == "marker":
+            marker_els.update(el_d.iter())
+        elif tl == "defs":
+            defs_els.update(el_d.iter())
+
+    # Pre-compute median font size of non-defs <text> elements for untagged tier harmonization
+    raw_fs_vals: list[float] = []
+    for t_el in root.iter():
+        if t_el.tag.split("}")[-1] == "text" and t_el not in defs_els:
+            inl_t = dict(_parse_style_decls(t_el.get("style", "")))
+            fsv = _parse_num(inl_t.get("font-size") or t_el.get("font-size"), 0.0)
+            if fsv > 0:
+                raw_fs_vals.append(fsv)
+    raw_fs_vals.sort()
+    median_fs = raw_fs_vals[len(raw_fs_vals) // 2] if raw_fs_vals else 14.0
 
     # Build strict locked palette set when style explicitly specifies a palette (>= 2 colors or explicit palette dict)
     raw_pal_hexes = _extract_palette_hexes(style) | {
@@ -1592,6 +1615,30 @@ def harmonize(
                 return str(stroke_w)
         return val
 
+    def _is_card_rect(el: ET.Element) -> bool:
+        if el.tag.split("}")[-1] != "rect" or el in defs_els or _is_bg_rect(el):
+            return False
+        if el.get("rx") is not None or el.get("ry") is not None:
+            if _parse_num(el.get("rx"), 0.0) > 0 or _parse_num(el.get("ry"), 0.0) > 0:
+                return True
+        rw, rh = _parse_num(el.get("width")), _parse_num(el.get("height"))
+        ident = f"{el.get('id', '')} {el.get('class', '')}".lower()
+        if any(tok in ident for tok in ("bar", "swatch", "legend", "tick", "axis", "clip")):
+            return False
+        return rw >= 48.0 and rh >= 26.0
+
+    # Ensure consistent canvas background <rect> when style explicitly locks `background`
+    if bg_hex.startswith("#") and canvas_w > 0 and canvas_h > 0:
+        has_bg = any(_is_bg_rect(el) for el in root.iter() if el not in defs_els)
+        if not has_bg:
+            ns_pref = f"{{{SVG_NS}}}" if root.tag.startswith("{") else ""
+            bg_rect = ET.Element(
+                ns_pref + "rect",
+                {"id": "series_canvas_bg", "x": "0", "y": "0", "width": f"{canvas_w:g}", "height": f"{canvas_h:g}", "fill": bg_hex},
+            )
+            ins_idx = 1 if (len(root) > 0 and root[0].tag.split("}")[-1] == "defs") else 0
+            root.insert(ins_idx, bg_rect)
+
     for el in root.iter():
         tag = el.tag.split("}")[-1]
         inline = dict(_parse_style_decls(el.get("style", "")))
@@ -1600,23 +1647,67 @@ def harmonize(
             for child in el:
                 child.tail = _apply_terms_idempotent(child.tail, terms, changes_out)
             if tag == "text":
+                # Catch multi-word terms split across adjacent <tspan> children
+                tspans = [ch for ch in list(el) if ch.tag.split("}")[-1] == "tspan"]
+                if tspans and terms:
+                    joined = "".join(el.itertext())
+                    if _find_remaining_source_terms(joined, terms):
+                        fixed = _apply_terms_idempotent(joined, terms, changes_out)
+                        if fixed is not None and fixed != joined:
+                            el.text = None
+                            tspans[0].text = fixed
+                            tspans[0].tail = None
+                            for extra_ts in tspans[1:]:
+                                extra_ts.text = ""
+                                extra_ts.tail = None
                 el.set("font-family", family)
                 ident_txt = f"{el.get('class', '')} {el.get('id', '')} {el.get('data-role', '')}".lower()
+                matched_fs = None
                 for role_name, fs_val in role_fs.items():
                     if fs_val is not None and role_name in ident_txt:
-                        el.set("font-size", str(fs_val))
-                        if "font-size" in inline:
-                            inline["font-size"] = str(fs_val)
+                        matched_fs = fs_val
                         break
-        if tag == "rect" and corner_r is not None and not _is_bg_rect(el):
-            if el.get("rx") is not None or el.get("ry") is not None:
-                if _parse_num(el.get("rx"), 0.0) > 0 or _parse_num(el.get("ry"), 0.0) > 0:
-                    el.set("rx", str(corner_r))
-                    el.set("ry", str(corner_r))
+                if matched_fs is None and el not in defs_els:
+                    cur_fs = _parse_num(inline.get("font-size") or el.get("font-size"), median_fs)
+                    ty = _parse_num(el.get("y"), -1.0)
+                    fw = (inline.get("font-weight") or el.get("font-weight") or "").strip().lower()
+                    is_bold = fw in ("bold", "700", "600", "800")
+                    if role_fs.get("title") is not None and canvas_h > 0 and 0 <= ty <= 0.18 * canvas_h and (is_bold or cur_fs >= 1.2 * median_fs):
+                        matched_fs = role_fs["title"]
+                    elif role_fs.get("caption") is not None and canvas_h > 0 and ty >= 0.88 * canvas_h and cur_fs <= 0.88 * median_fs:
+                        matched_fs = role_fs["caption"]
+                    elif role_fs.get("label") is not None:
+                        matched_fs = role_fs["label"]
+                if matched_fs is not None:
+                    fs_str = str(matched_fs)
+                    el.set("font-size", fs_str)
+                    if "font-size" in inline:
+                        inline["font-size"] = fs_str
+                    for ts_ch in tspans:
+                        ts_ch.set("font-family", family)
+                        if ts_ch.get("font-size") is not None:
+                            ts_ch.set("font-size", fs_str)
+                        if ts_ch.get("style"):
+                            ts_inl = dict(_parse_style_decls(ts_ch.get("style", "")))
+                            if "font-family" in ts_inl:
+                                ts_inl["font-family"] = family
+                            if "font-size" in ts_inl:
+                                ts_inl["font-size"] = fs_str
+                            ts_ch.set("style", _serialize_style_decls(ts_inl))
+            elif tag == "tspan":
+                if el.get("font-family") is not None:
+                    el.set("font-family", family)
+        if tag == "rect" and corner_r is not None and _is_card_rect(el):
+            el.set("rx", str(corner_r))
+            el.set("ry", str(corner_r))
         if _is_connector_el(el) and conn_w is not None:
             has_stroke = (inline.get("stroke") or el.get("stroke") or "").strip().lower() not in ("", "none", "transparent")
             if has_stroke and "stroke-width" not in el.attrib and "stroke-width" not in inline:
                 el.set("stroke-width", str(conn_w))
+        elif tag in ("rect", "circle", "ellipse", "polygon", "polyline", "path", "line") and el not in defs_els and not _is_bg_rect(el) and stroke_w is not None:
+            has_stroke = (inline.get("stroke") or el.get("stroke") or "").strip().lower() not in ("", "none", "transparent")
+            if has_stroke and "stroke-width" not in el.attrib and "stroke-width" not in inline:
+                el.set("stroke-width", str(stroke_w))
         unresolved_paints: set[str] = set()
         # Exact SVG opacity multiplication: CSS paint alpha multiplies effective fill/stroke/stop opacity.
         for paint in ("fill", "stroke", "stop-color"):
@@ -1644,23 +1735,29 @@ def harmonize(
 
 
 def render(svg: str, png: pathlib.Path) -> str:
-    """Marker-aware SVG -> PNG renderer with graceful backend cascade."""
+    """Marker- and symbol-aware SVG -> PNG renderer with graceful backend cascade."""
     if re.search(r'(?:href\s*=\s*["\x27](?!#|data:)|@import|url\(\s*["\x27]?(?:https?:|file:))', svg, re.I):
         raise ValueError("inline referenced assets first")
-    has_markers = bool(re.search(r"<(?:marker|pattern|mask)\b", svg, re.I))
+    has_markers = bool(re.search(r"<(?:marker|pattern|mask|symbol)\b", svg, re.I))
 
     if has_markers:
-        rsvg = shutil.which("rsvg-convert")
-        if rsvg:
-            with tempfile.NamedTemporaryFile(suffix=".svg", delete=False) as tf:
-                tf.write(svg.encode("utf-8"))
-                tmp_svg = pathlib.Path(tf.name)
-            try:
-                p = subprocess.run([rsvg, "-z", "2", "-o", str(png), str(tmp_svg)], stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
-                if p.returncode == 0 and png.is_file() and png.stat().st_size > 0:
-                    return "rsvg-convert"
-            finally:
-                tmp_svg.unlink(missing_ok=True)
+        for tool_name, cmd_fn in (
+            ("rsvg-convert", lambda exe, src_p, out_p: [exe, "-z", "2", "-o", str(out_p), str(src_p)]),
+            ("resvg", lambda exe, src_p, out_p: [exe, "--zoom", "2", str(src_p), str(out_p)]),
+            ("inkscape", lambda exe, src_p, out_p: [exe, str(src_p), "--export-type=png", f"--export-filename={out_p}", "--export-dpi=192"]),
+        ):
+            exe = shutil.which(tool_name)
+            if exe:
+                png.parent.mkdir(parents=True, exist_ok=True)
+                with tempfile.NamedTemporaryFile(suffix=".svg", delete=False) as tf:
+                    tf.write(svg.encode("utf-8"))
+                    tmp_svg = pathlib.Path(tf.name)
+                try:
+                    p = subprocess.run(cmd_fn(exe, tmp_svg, png), stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+                    if p.returncode == 0 and png.is_file() and png.stat().st_size > 0:
+                        return tool_name
+                finally:
+                    tmp_svg.unlink(missing_ok=True)
 
     try:
         with contextlib.redirect_stdout(sys.stderr):
@@ -1983,6 +2080,36 @@ def auto_bind_assets(
         existing_ids.add(cand)
         return cand
 
+    def _detect_card_and_icon_slot(g_el: ET.Element, bb: list[float]) -> tuple[ET.Element | None, list[float]]:
+        """Preserve enclosing card <rect> when <text> sits inside it, placing <use> cleanly above text with zero overlap."""
+        texts = [t for t in g_el.iter() if t.tag.split("}")[-1] == "text"]
+        if not texts:
+            return None, bb
+        # Find direct child rect that encloses >=1 text element inside its bounds
+        direct_rects = [ch for ch in list(g_el) if ch.tag.split("}")[-1] == "rect" and not _is_connector_el(ch)]
+        for r_el in direct_rects:
+            rx, ry = _parse_num(r_el.get("x")), _parse_num(r_el.get("y"))
+            rw, rh = _parse_num(r_el.get("width")), _parse_num(r_el.get("height"))
+            if rw < 70.0 or rh < 55.0:
+                continue
+            inside_ys = []
+            for t in texts:
+                tx = _parse_num(t.get("x"), rx + rw / 2.0)
+                ty = _parse_num(t.get("y"), -1e9)
+                if rx <= tx <= rx + rw and ry + 8.0 <= ty <= ry + rh:
+                    inside_ys.append(ty)
+            if not inside_ys:
+                continue
+            min_ty = min(inside_ys)
+            # Only treat as card+bottom-label when text sits in bottom 48% of the card
+            if min_ty >= ry + rh * 0.52:
+                pad_x = min(12.0, rw * 0.1)
+                pad_top = min(10.0, rh * 0.08)
+                avail_h = (min_ty - 18.0) - (ry + pad_top)
+                if avail_h >= 22.0 and (rw - 2 * pad_x) >= 22.0:
+                    return r_el, [rx + pad_x, ry + pad_top, rw - 2 * pad_x, avail_h]
+        return None, bb
+
     def _inject_into_group(g_el: ET.Element, aid: str, match_kind: str) -> None:
         if g_el in matched_groups:
             return
@@ -1992,12 +2119,32 @@ def auto_bind_assets(
         # Guard against accidentally grabbing the entire outer canvas wrapper
         if canvas_w > 0 and canvas_h > 0 and bb[2] > 0.78 * canvas_w and bb[3] > 0.78 * canvas_h:
             return
+        card_rect, icon_bb = _detect_card_and_icon_slot(g_el, bb)
         asset_rel = assets[aid]["file"]
         asset_p = local_file(input_dir, asset_rel)
         recolor = obj_styles.get(aid) if isinstance(obj_styles.get(aid), dict) else None
         sym_id, vw, vh = _register_asset_symbol(doc, ns, aid, asset_p, registered_syms, recolor=recolor)
-        use_el = _make_use_el(ns, sym_id, vw, vh, bb[0], bb[1], bb[2], bb[3])
-        _replace_group_artwork_inplace(g_el, use_el)
+        use_el = _make_use_el(ns, sym_id, vw, vh, icon_bb[0], icon_bb[1], icon_bb[2], icon_bb[3])
+        if card_rect is not None:
+            # Keep outer card rect + preserved text/arrows; replace inner placeholder artwork cleanly
+            children = list(g_el)
+            kept: list[ET.Element] = []
+            inserted = False
+            for ch in children:
+                if ch is card_rect:
+                    kept.append(ch)
+                    kept.append(use_el)
+                    inserted = True
+                elif _is_preserved_group_child(ch):
+                    kept.append(ch)
+            for ch in children:
+                g_el.remove(ch)
+            if not inserted:
+                kept.insert(0, use_el)
+            for ch in kept:
+                g_el.append(ch)
+        else:
+            _replace_group_artwork_inplace(g_el, use_el)
         if not g_el.get("id"):
             g_el.set("id", _next_id(aid))
         g_el.set("data-fit", "xMidYMid meet")
@@ -2009,8 +2156,9 @@ def auto_bind_assets(
             "asset": asset_rel,
             "symbol_id": sym_id,
             "match": match_kind,
+            "card_preserved": card_rect is not None,
             "sha256": sha256_file(asset_p),
-            "slot": [str(v) for v in bb],
+            "slot": [str(v) for v in icon_bb],
         })
 
     # Pass 1: Match explicit id / data-object / class on <g>
@@ -2405,6 +2553,7 @@ def panel_check(before: str, after: str, required: list[str]) -> dict[str, Any]:
             )
             for el in doc.iter()
             if el.tag.split("}")[-1] not in ("title", "desc", "metadata", "style")
+            and el.get("id") != "series_canvas_bg"
         ]
         return words, routes, doc.get("viewBox")
 
@@ -2925,6 +3074,7 @@ def cmd_build(args: argparse.Namespace) -> int:
     off_palette_after: dict[str, list[str]] = {}
     remaining_terms: dict[str, list[str]] = {}
     remaining_style_blocks: list[str] = []
+    text_overflow_by_panel: dict[str, list[str]] = {}
     allowed_palette = _extract_palette_hexes(st) | {_norm_color(v) for v in color_map.values() if isinstance(v, str)} | {"#ffffff", "#000000"}
     canon_font = str(_style_value(st, "font_family", default="") or "").strip()
 
@@ -2946,13 +3096,32 @@ def cmd_build(args: argparse.Namespace) -> int:
         off_c = [c for c in cols if c.startswith("#") and c not in allowed_palette] if len(allowed_palette) > 2 else []
         if off_c:
             off_palette_after[sname] = off_c
+        raw_txt = ""
+        try:
+            root_s = ET.fromstring(sf.read_text(encoding="utf-8-sig"))
+            vb_s = (root_s.get("viewBox") or "").replace(",", " ").split()
+            cw_s = float(vb_s[2]) if len(vb_s) == 4 else _parse_num(root_s.get("width"), 0.0)
+            ch_s = float(vb_s[3]) if len(vb_s) == 4 else _parse_num(root_s.get("height"), 0.0)
+            ovf_hits: list[str] = []
+            for el in root_s.iter():
+                if el.tag.split("}")[-1] == "text":
+                    t_str = "".join(el.itertext()).strip()
+                    if t_str:
+                        raw_txt += t_str + "\n"
+                        if cw_s > 0 and el.get("x") is not None and el.get("y") is not None:
+                            tx, ty = _parse_num(el.get("x")), _parse_num(el.get("y"))
+                            fs_n = _parse_num(el.get("font-size"), 14.0)
+                            est_w = sum(fs_n * (0.95 if ord(c) > 127 else 0.56) for c in t_str)
+                            anc = (el.get("text-anchor") or "start").lower()
+                            x_l = tx - est_w / 2.0 if anc == "middle" else (tx - est_w if anc == "end" else tx)
+                            x_r = x_l + est_w
+                            if x_l < -4.0 or x_r > cw_s + 4.0 or ty < 0.0 or ty > ch_s + 4.0:
+                                ovf_hits.append(f"{t_str[:32]} (x=[{x_l:.0f},{x_r:.0f}], w={cw_s:.0f})")
+            if ovf_hits:
+                text_overflow_by_panel[sname] = ovf_hits[:8]
+        except Exception:
+            pass
         if term_map:
-            raw_txt = ""
-            try:
-                root_s = ET.fromstring(sf.read_text(encoding="utf-8-sig"))
-                raw_txt = "\n".join("".join(el.itertext()) for el in root_s.iter() if el.tag.split("}")[-1] == "text")
-            except Exception:
-                pass
             leaked = _find_remaining_source_terms(raw_txt, term_map)
             if leaked:
                 remaining_terms[sname] = leaked
@@ -3000,6 +3169,7 @@ def cmd_build(args: argparse.Namespace) -> int:
         "svg_colors_by_panel": svg_colors_after,
         "off_palette_colors_by_panel": off_palette_after,
         "remaining_source_terms": remaining_terms,
+        "text_overflow_by_panel": text_overflow_by_panel,
         "terms_audit": {
             "mapping_count": len(term_map),
             "replacements_applied": sum(int(r.get("count", 0)) for r in label_changes_rows),

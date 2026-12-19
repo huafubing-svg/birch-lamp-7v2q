@@ -1,1 +1,1 @@
-https://github.com/huafubing-svg/scientific-workflow-skills/tree/1bec46b090c3fae80431b3e9e109ce24d7475d66/skills/statistical-analysis-interpreter
+https://github.com/huafubing-svg/scientific-workflow-skills/tree/main/skills/statistical-analysis-interpreter

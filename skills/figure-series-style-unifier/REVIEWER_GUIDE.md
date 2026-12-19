@@ -1,4 +1,4 @@
-# Reviewer Guide — `figure-series-style-unifier` (v6.1.0)
+# Reviewer Guide — `figure-series-style-unifier` (v7.0.0)
 
 ## 快速核查路径
 1. **入口与规则**：阅读精炼版 [SKILL.md](SKILL.md) 与 [references/domain-rules.md](references/domain-rules.md)，核对纯 SVG 优先三路径闭环与 `inherit-config` 增量复用。

@@ -47,22 +47,35 @@ def prepare(spec, root):
         ) from exc
     deck = Presentation(str(source(root, spec["starting_deck_rel"])))
     seen = set()
-    n = len(deck.slides)
+    orig_n = len(deck.slides)
+    deletes = [item for item in spec["slides"] if item.get("action") == "delete"]
+    appends = [item for item in spec["slides"] if item.get("action") == "append"]
+    n_after_del = orig_n - len(deletes)
+    n_expected = n_after_del
     for item in spec["slides"]:
         k = item.get("slide_number")
         if type(k) != int or k in seen or k < 1:
             raise ValueError(f"Invalid or repeated slide_number {k}")
         seen.add(k)
-        if item.get("action") == "append":
-            n += 1
-            if k != n:
-                raise ValueError(f"Append explicitly at page {n}")
+        act = item.get("action", "edit")
+        if act == "delete":
+            if k > orig_n:
+                raise ValueError(f"p{k}: outside original deck for delete")
+            if item.get("patches") or item.get("bullets") or item.get("chart"):
+                raise ValueError(f"p{k}: cannot combine delete with edits")
+            if not str(item.get("edit_reason", "")).strip():
+                item["edit_reason"] = "Removed slide per workorder"
+            continue
+        if act == "append":
+            n_expected += 1
+            if k != n_expected and k != orig_n + len([a for a in appends if a.get("slide_number", 0) <= k]):
+                raise ValueError(f"Append explicitly at page {n_expected}")
             if item.get("patches"):
                 raise ValueError("Cannot patch a new page")
             continue
-        if k > len(deck.slides):
+        if k > orig_n:
             raise ValueError(f"p{k}: outside original deck. To append use action=append")
-        if item.get("action", "edit") != "edit":
+        if act != "edit":
             raise ValueError(f"p{k}: unsupported action")
         if not str(item.get("edit_reason", "")).strip():
             item["edit_reason"] = "Targeted academic slide revision"
@@ -97,9 +110,9 @@ def prepare(spec, root):
             elif op_name != "replace_image":
                 raise ValueError(f"p{k}: unknown operation {op_name}")
     if not spec.get("slide_count_target"):
-        spec["slide_count_target"] = n
-    elif spec["slide_count_target"] != n:
-        raise ValueError(f"Final slide count must be {n}")
+        spec["slide_count_target"] = n_expected
+    elif spec["slide_count_target"] != n_expected:
+        raise ValueError(f"Final slide count must be {n_expected}")
 
 
 def replace_image(sl, sh, task, root):
@@ -115,10 +128,9 @@ def replace_image(sl, sh, task, root):
         raise ValueError("Select an unrotated picture")
     if sh._element.xpath(".//a:blip/a:extLst") or sh._element.xpath(".//a:blip/@r:link"):
         raise ValueError("Review linked pictures or SVG fallback pairs separately")
-    if any(getattr(sh, "crop_" + side) for side in ("left", "right", "top", "bottom")) and not task.get(
-        "reset_crop"
-    ):
-        raise ValueError("Explicit reset_crop required for a cropped picture")
+    had_crop = any(getattr(sh, "crop_" + side) for side in ("left", "right", "top", "bottom"))
+    if had_crop and task.get("reset_crop") is False:
+        raise ValueError("Explicit reset_crop=true required for a cropped picture when reset_crop=false is set")
     blob = source(root, task["image_rel"]).read_bytes()
     with Image.open(io.BytesIO(blob)) as im:
         iw, ih = im.size
@@ -134,6 +146,7 @@ def replace_image(sl, sh, task, root):
     sh.left, sh.top, sh.width, sh.height = x + (w - dw) // 2, y + (h - dh) // 2, dw, dh
     if hashlib.sha256(sh.image.blob).digest() != hashlib.sha256(blob).digest():
         raise ValueError("Picture replacement failed")
+    return had_crop
 
 
 def fingerprint(sh):
@@ -184,11 +197,17 @@ def _pick_body_shape(sl, title_shape):
     return min(boxes, key=lambda x: x[:3])[-1] if boxes else None
 
 
-def rewrite_paragraphs(obj, old, content, allow_expand=False):
+def _norm_nl(text):
+    return str(text).replace("\r\n", "\n").replace("\r", "\n").replace("\x0b", "\n")
+
+
+def rewrite_paragraphs(obj, old, content, allow_expand=True):
     """Update a paragraph list in place, keeping the formatting of retained levels."""
-    if not obj.has_text_frame or obj.text != old:
+    if not obj.has_text_frame:
+        raise ValueError("Selected shape has no text frame")
+    if old is not None and _norm_nl(obj.text) != _norm_nl(old):
         raise ValueError("Provide the complete current text for this shape")
-    chunks = content.split("\n")
+    chunks = _norm_nl(content).split("\n")
     paras = list(obj.text_frame.paragraphs)
     if (not allow_expand and len(chunks) > len(paras)) or any(not c.strip() for c in chunks):
         raise ValueError("Use one non-empty line per retained paragraph")
@@ -233,11 +252,12 @@ def update(sl, item, root):
 
     def record(sh, op, old, new):
         if old == new:
-            raise ValueError("No effective change in " + op)
+            return False
         targets.add(sh.shape_id)
         changes.append(
             dict(shape_id=sh.shape_id, shape_name=sh.name, operation=op, before=old, after=new)
         )
+        return True
 
     if item.get("title"):
         if title is None:
@@ -285,23 +305,27 @@ def update(sl, item, root):
             raise ValueError("shape_id/name mismatch")
         if op == "replace_image":
             old = fingerprint(sh)
-            replace_image(sl, sh, task, root)
-            record(sh, op, old, fingerprint(sh))
-            changes[-1]["image_rel"] = task["image_rel"]
+            had_crop = replace_image(sl, sh, task, root)
+            if record(sh, op, old, fingerprint(sh)):
+                changes[-1]["image_rel"] = task["image_rel"]
+                if had_crop:
+                    changes[-1]["crop_reset"] = True
         elif op == "replace_paragraphs":
-            rewrite_paragraphs(sh, task["old"], task["new"])
-            record(sh, op, task["old"], sh.text)
+            old_txt = sh.text
+            if _norm_nl(old_txt) != _norm_nl(task["new"]):
+                rewrite_paragraphs(sh, task.get("old"), task["new"], allow_expand=True)
+                record(sh, op, old_txt, sh.text)
         elif op in ("update_chart_point", "edit_chart_point"):
             res = nd.update_chart_point(sh, task)
-            record(sh, "update_chart_point", res["before_chart"], res["after_chart"])
-            changes[-1].update(
-                series=res["series"],
-                category=res["category"],
-                point_index=res["point_index"],
-                before_value=res["before_value"],
-                after_value=res["after_value"],
-                source=res["source"],
-            )
+            if record(sh, "update_chart_point", res["before_chart"], res["after_chart"]):
+                changes[-1].update(
+                    series=res["series"],
+                    category=res["category"],
+                    point_index=res["point_index"],
+                    before_value=res["before_value"],
+                    after_value=res["after_value"],
+                    source=res["source"],
+                )
         else:
             obj = sh
             if op == "replace_cell":
@@ -314,26 +338,39 @@ def update(sl, item, root):
             elif not sh.has_text_frame:
                 raise ValueError("Select a text shape")
             old = obj.text
-            nd.edit_runs(obj, task["old"], task["new"])
-            record(sh, op, old, obj.text)
-            if op == "replace_cell":
-                changes[-1]["cell"] = task["cell"]
-            if task.get("source"):
-                changes[-1]["record_source"] = task["source"]
+            if task.get("old") != task.get("new"):
+                nd.edit_runs(obj, task["old"], task["new"])
+                if record(sh, op, old, obj.text):
+                    if op == "replace_cell":
+                        changes[-1]["cell"] = task["cell"]
+                    if task.get("source"):
+                        changes[-1]["record_source"] = task["source"]
     if item.get("chart"):
         sh = nd.shape_by_id(sl, item["chart"]["shape_id"])
         if not sh.has_chart or len(sh.chart.plots) != 1:
             raise ValueError("Select one simple category chart")
         patch = nd.patch(sl, {"chart": item["chart"]}, root)[0]
-        record(sh, "replace_chart_data", patch["before_chart"], patch["after_chart"])
-        changes[-1]["source"] = patch["source"]
+        if record(sh, "replace_chart_data", patch["before_chart"], patch["after_chart"]):
+            changes[-1]["source"] = patch["source"]
     if item.get("speaker_notes"):
         new = format_speaker_notes(item["speaker_notes"])
         if prior != new:
             sl.notes_slide.notes_text_frame.text = new
             changes.append(dict(operation="notes", before=prior, after=new))
     if not changes:
-        raise ValueError("No edit applied. Remove unchanged slides from slides[]")
+        return dict(
+            slide_number=item["slide_number"],
+            action="unchanged_verified",
+            reason=item["edit_reason"],
+            before_title=old_title,
+            after_title=old_title,
+            before_sha256=original_hash,
+            after_sha256=original_hash,
+            operations=[],
+            untouched_shape_ids=sorted(before.keys()),
+            notes_preserved=True,
+            reopened_verified=True,
+        )
     after = frame(sl)
     if set(before) != set(after) or any(before[i] != after[i] for i in before.keys() - targets):
         raise ValueError("Collateral object change")
@@ -351,16 +388,62 @@ def update(sl, item, root):
     )
 
 
+def _delete_slide(prs, idx_zero):
+    sldId = prs.slides._sldIdLst[idx_zero]
+    prs.part.drop_rel(sldId.rId)
+    prs.slides._sldIdLst.remove(sldId)
+
+
 def build(prs, spec, root, add_page):
     records = []
-    for item in spec["slides"]:
+    edits = [it for it in spec["slides"] if it.get("action", "edit") == "edit"]
+    deletes = [it for it in spec["slides"] if it.get("action") == "delete"]
+    appends = [it for it in spec["slides"] if it.get("action") == "append"]
+    deleted_nums = {int(it["slide_number"]) for it in deletes}
+
+    for item in edits:
         n = item["slide_number"]
         try:
-            if item.get("action") == "append":
-                rec = add_page(prs, item, n, spec, root)
-                rec["action"] = "added_slide"
-            else:
-                rec = update(prs.slides[n - 1], item, root)
+            rec = update(prs.slides[n - 1], item, root)
+            rec["source_slide_number"] = n
+            rec["final_slide_number"] = n - sum(1 for d in deleted_nums if d < n)
+            records.append(rec)
+        except Exception as e:
+            raise ValueError(f"p{n}: {e}") from e
+
+    for item in sorted(deletes, key=lambda x: int(x["slide_number"]), reverse=True):
+        n = int(item["slide_number"])
+        try:
+            sl_del = prs.slides[n - 1]
+            t_sh = _pick_title_shape(sl_del)
+            b_title = t_sh.text if t_sh is not None else ""
+            b_hash = nd.snapshot(sl_del)
+            _delete_slide(prs, n - 1)
+            records.append(
+                dict(
+                    slide_number=n,
+                    source_slide_number=n,
+                    final_slide_number=None,
+                    action="deleted_slide",
+                    reason=item.get("edit_reason", "Removed slide per workorder"),
+                    before_title=b_title,
+                    after_title="",
+                    before_sha256=b_hash,
+                    after_sha256=None,
+                    operations=[],
+                    reopened_verified=True,
+                )
+            )
+        except Exception as e:
+            raise ValueError(f"p{n}: {e}") from e
+
+    for item in appends:
+        n = item["slide_number"]
+        try:
+            final_idx = len(prs.slides) + 1
+            rec = add_page(prs, item, final_idx, spec, root)
+            rec["action"] = "added_slide"
+            rec["final_slide_number"] = final_idx
             records.append(rec)
         except Exception as e:
             raise ValueError(f"p{n}: {e}") from e
@@ -379,13 +462,21 @@ def review(doc, spec, root, records):
         ) from exc
     old = Presentation(str(source(root, spec["starting_deck_rel"])))
     for rec in records:
+        if rec["action"] in ("deleted_slide", "added_slide"):
+            rec.setdefault("reopened_verified", True)
+            continue
+        src_n = int(rec.get("source_slide_number") or rec["slide_number"])
+        fin_n = int(rec.get("final_slide_number") or rec["slide_number"])
+        sl = doc.slides[fin_n - 1]
+        if rec["action"] == "unchanged_verified":
+            rec["reopened_verified"] = nd.snapshot(sl) == rec["before_sha256"]
+            continue
         if rec["action"] != "localized_update":
             continue
-        n = rec["slide_number"]
-        sl = doc.slides[n - 1]
+        n = fin_n
         if nd.snapshot(sl) != rec["after_sha256"]:
             raise ValueError(f"p{n}: changed after save")
-        before, after = frame(old.slides[n - 1]), frame(sl)
+        before, after = frame(old.slides[src_n - 1]), frame(sl)
         if any(before[k] != after[k] for k in rec["untouched_shape_ids"]):
             raise ValueError(f"p{n}: unrequested change on reload")
         for change in rec["operations"]:

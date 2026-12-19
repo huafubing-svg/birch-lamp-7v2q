@@ -224,7 +224,7 @@ class TestDualTrackV2(unittest.TestCase):
                 capture_output=True, text=True, encoding="utf-8",
             )
             self.assertEqual(r_ok.returncode, 0, r_ok.stdout + r_ok.stderr)
-            # Tight MAE threshold (1.0) -> strict fails cleanly, non-strict converges rc=0 with status=partial
+            # Tight MAE threshold (1.0) -> strict fails cleanly, default records advisory warning without false partial
             spec["max_protected_mae"] = 1.0
             sp.write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
             r_strict = subprocess.run(
@@ -238,7 +238,9 @@ class TestDualTrackV2(unittest.TestCase):
             )
             self.assertEqual(r_soft.returncode, 0)
             res = json.loads((out / "result.json").read_text(encoding="utf-8"))
-            self.assertEqual(res["status"], "partial")
+            self.assertEqual(res["status"], "completed")
+            val = json.loads((out / "validation.json").read_text(encoding="utf-8"))
+            self.assertTrue(any("protected_region_drift_too_high" in w for w in val["warnings"]))
 
 
 if __name__ == "__main__":

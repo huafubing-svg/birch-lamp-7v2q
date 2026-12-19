@@ -1,4 +1,4 @@
-# Figure Series Style Unifier (`figure-series-style-unifier` v6.1.0)
+# Figure Series Style Unifier (`figure-series-style-unifier` v7.0.0)
 
 面向 **G01 科研绘图·系列图的素材与风格统一** 的精炼纯 SVG 优先双脚本引擎（`scripts/series_style_engine.py` + `scripts/core_guardrails.py`），统一支持 **Path A 纯 SVG 原地统一**、**Path B 锁定配置新图编排**、**Path C 缺失图回填** 与增量 `inherit-config` 复用。
 

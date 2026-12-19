@@ -1,8 +1,8 @@
-# 学术演示稿精准修订引擎（`academic-slide-editor` v4.1.3）
+# 学术演示稿精准修订引擎（`academic-slide-editor` v7.0.0）
 
 按审稿或组会修订意见对已有学术 PPTX 执行原位编辑，支持跨格式 run 改字、多段精简、表格单元格更新、原位等比换图、原生图表及内嵌工作簿同步、末尾补页与基于模板新建，同时守护未改页 XML 哈希与原始讲稿零漂移。
 
-## 核心能力（v4.1.3）
+## 核心能力（v7.0.0）
 - **原位对象编辑与完整回读**：跨格式文字替换（保护粗体、超链接、手动换行与动态页码域）、`replace_paragraphs`、`replace_cell`、`replace_image`、原生 `chart` 工作簿同步及 `action: "append"`，保存后重新打开验证 `reopened_match` 与 `workbook_verified`。
 - **绝不因弱锚点丢弃修订**：有效修订全部忠实落盘，未匹配或缺失的 `source_anchors` 写入 `warnings[]` 与 `claim-source-map.json`（`anchor_status: "unverified_warning"`），绝不退回原页或将健康成稿误标为 `partial`。
 - **视觉前后对照与 PyMuPDF PDF 几何审计**：配合 LibreOffice 与 PyMuPDF 生成 `before_after_diff.png`、`deck_contact_sheet.png` 并实测渲染 PDF 的文本/图像重叠与页边界裁切（写入 `page-audit.json`）。

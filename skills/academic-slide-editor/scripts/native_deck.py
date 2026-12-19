@@ -1213,3 +1213,72 @@ def summarize_pdf_geometry(pages):
         "dense_overflow_pages": [p["page"] for p in audited if p["pdf_geometry"].get("dense_overflow")],
     }
 
+
+def apply_touched_fixfit(
+    pptx_path,
+    flagged_pages,
+    scale=0.88,
+    min_body_pt=12.0,
+    min_title_pt=20.0,
+):
+    """Guarded single-pass micro-fit strictly limited to `flagged_pages` (1-based). Never touches other slides."""
+    import contextlib, sys
+
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            from pptx import Presentation
+            from pptx.util import Pt
+    except ImportError as exc:
+        raise RuntimeError("Missing python-pptx for fixfit: " + str(exc.name)) from exc
+
+    target_pages = sorted({int(p) for p in (flagged_pages or []) if int(p) >= 1})
+    if not target_pages:
+        return {"pages_touched": [], "runs_adjusted": 0}
+
+    prs = Presentation(str(pptx_path))
+    pages_touched = []
+    runs_adjusted = 0
+    for p_num in target_pages:
+        if p_num > len(prs.slides):
+            continue
+        sl = prs.slides[p_num - 1]
+        title_id = sl.shapes.title.shape_id if sl.shapes.title is not None else None
+        changed_here = False
+        for sh in leaves(sl.shapes):
+            if not getattr(sh, "has_text_frame", False) or getattr(sh, "has_table", False) or getattr(sh, "has_chart", False):
+                continue
+            if getattr(sh, "is_placeholder", False):
+                try:
+                    if int(sh.placeholder_format.type) in (13, 14, 15, 16):
+                        continue
+                except Exception:
+                    pass
+            is_title = (title_id is not None and sh.shape_id == title_id)
+            floor_pt = float(min_title_pt if is_title else min_body_pt)
+            tf = sh.text_frame
+            tf.word_wrap = True
+            for para in tf.paragraphs:
+                if not is_title:
+                    if para.line_spacing is None or (isinstance(para.line_spacing, (int, float)) and para.line_spacing > 1.08):
+                        para.line_spacing = 1.05
+                    if para.space_after is not None and para.space_after > Pt(4):
+                        para.space_after = Pt(3)
+                for run in para.runs:
+                    if not run.text.strip():
+                        continue
+                    cur_pt = run.font.size.pt if run.font.size is not None else (
+                        para.font.size.pt if para.font.size is not None else (24.0 if is_title else 16.0)
+                    )
+                    if is_title and cur_pt < floor_pt + 2.0:
+                        continue
+                    new_pt = max(floor_pt, round(cur_pt * float(scale), 1))
+                    if new_pt < cur_pt - 0.1:
+                        run.font.size = Pt(new_pt)
+                        runs_adjusted += 1
+                        changed_here = True
+        if changed_here:
+            pages_touched.append(p_num)
+    if pages_touched:
+        prs.save(str(pptx_path))
+    return {"pages_touched": pages_touched, "runs_adjusted": runs_adjusted}
+
