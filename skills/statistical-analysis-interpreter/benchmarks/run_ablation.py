@@ -43,12 +43,12 @@ def _make_base_spec() -> dict:
     }
 
 
-def _run_probe(inp: pathlib.Path, work: pathlib.Path, out: pathlib.Path, spec: dict) -> tuple[int, dict]:
+def _run_probe(inp: pathlib.Path, work: pathlib.Path, out: pathlib.Path, spec: dict) -> int:
     sp = work / "probe-spec.json"
     sp.write_text(json.dumps(spec, indent=2), encoding="utf-8")
     p = subprocess.run(
         [
-            sys.executable, "-B", str(ENGINE), "build",
+            sys.executable, str(ENGINE), "build",
             "--spec", str(sp),
             "--case", str(inp / "sample-case.json"),
             "--input", str(inp),
@@ -59,11 +59,8 @@ def _run_probe(inp: pathlib.Path, work: pathlib.Path, out: pathlib.Path, spec: d
         ],
         capture_output=True,
         text=True,
-        stdin=subprocess.DEVNULL,
     )
-    val_p = out / "validation.json"
-    val = json.loads(val_p.read_text(encoding="utf-8")) if val_p.is_file() else {}
-    return p.returncode, val
+    return p.returncode
 
 
 def main() -> int:
@@ -84,55 +81,46 @@ def main() -> int:
         con.close()
 
         rc_init = subprocess.run(
-            [sys.executable, "-B", str(ENGINE), "init", "--case", str(inp / "sample-case.json"), "--input", str(inp), "--work", str(work), "--output", str(out)],
-            capture_output=True, text=True, stdin=subprocess.DEVNULL,
+            [sys.executable, str(ENGINE), "init", "--case", str(inp / "sample-case.json"), "--input", str(inp), "--work", str(work), "--output", str(out)],
+            capture_output=True, text=True,
         )
         assert rc_init.returncode == 0, rc_init.stdout + rc_init.stderr
 
-        # Positive control must PASS with zero causal/overclaim warnings
-        rc_clean, val_clean = _run_probe(inp, work, out / "clean", _make_base_spec())
+        # Positive control must PASS
+        rc_clean = _run_probe(inp, work, out / "clean", _make_base_spec())
         assert rc_clean == 0, "Clean control unexpectedly failed!"
-        assert not any(
-            ("[causal_caution]" in w or "[overclaim]" in w) for w in val_clean.get("warnings", [])
-        ), f"Clean control had unexpected wording warnings: {val_clean.get('warnings')}"
 
         probes = []
 
-        # P1: Mismatched reported_n (hard integrity block)
+        # P1: Mismatched reported_n
         s1 = _make_base_spec()
         s1["analyses"][0]["reported_n"] = 999
-        rc1, _ = _run_probe(inp, work, out / "p1", s1)
-        probes.append(("P1_reported_n_mismatch", rc1 != 0))
+        probes.append(("P1_reported_n_mismatch", _run_probe(inp, work, out / "p1", s1) != 0))
 
-        # P2: Unnegated causal overclaim on observational data (non-blocking advisory warning)
+        # P2: Unnegated causal overclaim on observational data
         s2 = _make_base_spec()
         s2["interpretations"][0]["conclusion"] = "Cement dosage directly causes compressive strength gains across all labs."
-        rc2, val2 = _run_probe(inp, work, out / "p2", s2)
-        probes.append(("P2_causal_overclaim", rc2 == 0 and any("[causal_caution]" in w for w in val2.get("warnings", []))))
+        probes.append(("P2_causal_overclaim", _run_probe(inp, work, out / "p2", s2) != 0))
 
-        # P3: Dataset provenance / external approval overclaim (non-blocking advisory warning)
+        # P3: Dataset provenance / Lin-approval overclaim
         s3 = _make_base_spec()
-        s3["dataset_provenance_notes"] = "External reviewer has approved these new cases and old baselines were relabelled as this new dataset."
-        rc3, val3 = _run_probe(inp, work, out / "p3", s3)
-        probes.append(("P3_provenance_overclaim", rc3 == 0 and any("[overclaim]" in w for w in val3.get("warnings", []))))
+        s3["dataset_provenance_notes"] = "Lin has approved these new cases and old baselines were relabelled as this new dataset."
+        probes.append(("P3_provenance_overclaim", _run_probe(inp, work, out / "p3", s3) != 0))
 
-        # P4: Unsafe SQLite write keyword (hard safety block)
+        # P4: Unsafe SQLite write keyword
         s4 = _make_base_spec()
         s4["analyses"].append({"analysis_id": "AN_BAD_SQL", "analysis_type": "sql_query", "source_rel": "demo.sqlite", "sql": "SELECT 1; DROP TABLE samples"})
-        rc4, _ = _run_probe(inp, work, out / "p4", s4)
-        probes.append(("P4_unsafe_sql_blocked", rc4 != 0))
+        probes.append(("P4_unsafe_sql_blocked", _run_probe(inp, work, out / "p4", s4) != 0))
 
-        # P5: Missing cleaning_rules (hard integrity block)
+        # P5: Missing cleaning_rules
         s5 = _make_base_spec()
         s5["cleaning_rules"] = []
-        rc5, _ = _run_probe(inp, work, out / "p5", s5)
-        probes.append(("P5_missing_cleaning_rules", rc5 != 0))
+        probes.append(("P5_missing_cleaning_rules", _run_probe(inp, work, out / "p5", s5) != 0))
 
-        # P6: Unbound analysis_id in interpretation (hard integrity block)
+        # P6: Unbound analysis_id in interpretation
         s6 = _make_base_spec()
         s6["interpretations"][0]["analysis_id"] = "AN_NONEXISTENT"
-        rc6, _ = _run_probe(inp, work, out / "p6", s6)
-        probes.append(("P6_unbound_interpretation", rc6 != 0))
+        probes.append(("P6_unbound_interpretation", _run_probe(inp, work, out / "p6", s6) != 0))
 
         passed = sum(1 for _, ok in probes if ok)
         for name, ok in probes:

@@ -1,7 +1,7 @@
 from pathlib import Path
 import contextlib, sys, tempfile, json
 sys.dont_write_bytecode=True
-def write(p,s):p.write_text(s,encoding="utf8",newline="\n")
+def write(p,s):p.write_text(s,encoding="utf8")
 def dump(p,x):write(p,json.dumps(x,indent=2))
 try:
     with contextlib.redirect_stdout(sys.stderr):
@@ -12,7 +12,7 @@ import random,itertools,math,statistics
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"scripts"))
 import stats_engine as m
 rng=random.Random(20261212)
-ev=Path(sys.argv[1]) if len(sys.argv)>1 else Path(tempfile.gettempdir())
+ev=Path(sys.argv[1]) if len(sys.argv)>1 else Path.cwd()
 ev.mkdir(exist_ok=True,parents=True)
 tmp=tempfile.TemporaryDirectory()
 d=Path(tmp.name)

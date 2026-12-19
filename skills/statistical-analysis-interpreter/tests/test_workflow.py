@@ -53,7 +53,7 @@ class TestStatisticalAnalysisInterpreter(unittest.TestCase):
             spec = {
                 "case_id": "DEMO_STATS_01",
                 "study_design": "observational_dataset",
-                "dataset_provenance_notes": "Computed directly from concrete_demo.csv (N=12) and measurements.sqlite (N=30); no relabeling of legacy baselines and no claim of unverified external approval.",
+                "dataset_provenance_notes": "Computed directly from concrete_demo.csv (N=12) and measurements.sqlite (N=30); no relabeling of legacy baselines and no claim that Lin approved these cases.",
                 "cleaning_rules": [
                     {"rule_id": "CR01", "target": "concrete_demo.csv", "policy": "No missing or duplicate rows detected; retain all 12 rows.", "rationale": "Exact snapshot."}
                 ],

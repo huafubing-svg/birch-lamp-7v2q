@@ -1,16 +1,11 @@
-# Figure Series Style Unifier (`figure-series-style-unifier` v5.0.0)
+# Figure Series Style Unifier (`figure-series-style-unifier` v6.1.0)
 
-面向 **G01 科研绘图·系列图的素材与风格统一** 的轻量双脚本引擎（`scripts/series_style_engine.py` + `scripts/core_guardrails.py`），在一个简洁闭环内统一支持 **Path A 矢量重排与原地素材替换**、**Path B 锁定配置新图编排** 与 **Path C 缺失必选图生图请求与无摩擦回填**，并支持增量 `inherit-config` 沿用。
+面向 **G01 科研绘图·系列图的素材与风格统一** 的精炼纯 SVG 优先双脚本引擎（`scripts/series_style_engine.py` + `scripts/core_guardrails.py`），统一支持 **Path A 纯 SVG 原地统一**、**Path B 锁定配置新图编排**、**Path C 缺失图回填** 与增量 `inherit-config` 复用。
 
 ## 核心能力
-- **`init` 智能盘点与区分**：自动区分同目录 `series_*.svg` 与素材 SVG，解析多形态 `assets_map.json`（含 `required_counts` / `stage_to_asset`）、`style.json`、`terms.csv` 与 `resources.yaml`，自动识别 `output_contract` 中缺失的必选新图。
-- **`inherit-config` 增量复用**：不可变继承既有 `style_config.json` 与 `asset_mapping.json`，支撑新增/替换单图 100% 风格一致。
-- **`build` 三路径统一、写前完好校验与审计交付**：
-  - CSS `<style>` 剥离内联（含 `:root` 变量、`var()`、`rgba()`/`hsl()`/命名色）与严格色板/字体/线宽/圆角锁；
-  - 原地 SVG/光栅素材替换（`asset_bindings` / `replace_asset` / `auto_bind_assets`），严格保持父 `<g>` 子元素层序、宿主 `transform`/`clip-path`/`opacity`/`mask` 及无碰撞 `#id`/`url(#...)` 引用，支持组内 `<text>` 保留、`label_ancestor` 回退与 `required_counts` 核验；
-  - 写前 SVG XML/ID 完好性校验与 PNG 文件头+`PIL.Image.verify()`+重开加载原子写入，坏输入绝不覆盖有效目标；
-  - 位图 `boxes` / `protected_boxes` 显式未改动区像素不变性检查（`outside_changed_pixels` 提示性审计，不阻断 `completed` 交付）；
-  - Path B `compose_figures` 编排、Path C `image_model_requests.json` 与无门禁回填、扁平/嵌套契约路径自动路由、色卡联图 `series_contact_sheet.png` 及全套可复用交付产物。
+- **`init` 智能盘点**：自动区分同目录 `series_*.svg` 与素材 `.svg`，解析多形态 `assets_map.json`、`style.json`、`terms.csv`/`terms.json` 与 `resources.yaml`，自动识别缺失契约图。
+- **纯 SVG 精确统一（`harmonize` + `auto_bind_assets`）**：剥离内联全部旧 `<style>`、支持 148 个 CSS 命名色与精确 `alpha×opacity` 乘法、对齐 `<defs><marker>` 箭头至 `connector_color`、跨面板角色字号与线宽统一；原地替换 `<symbol>`/`<use>` 并完整保留 z-order、宿主 `transform`/`mask`、嵌套 `<text>` 标签与组内箭头；幂等统一并审计 `terms.csv`/`terms.json` 跨图术语。
+- **契约交付与复用**：输出扁平/嵌套系列图（SVG+PNG）、`style_config.json`、`asset_mapping.json`、`series-style-guide.md`、`panel-audit.csv`、`label-changes.csv`、色卡联审图 `series_contact_sheet.png`、`verify_series_style.py` 与 `result.json`。
 
 ## 离线复核
 ```bash

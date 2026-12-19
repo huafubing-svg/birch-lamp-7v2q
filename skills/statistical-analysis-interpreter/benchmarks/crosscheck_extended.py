@@ -11,7 +11,7 @@ sys.dont_write_bytecode=True
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"scripts"))
 import stats_engine as m
 rng=np.random.default_rng(20261212)
-dest=Path(sys.argv[1]) if len(sys.argv)>1 else Path(tempfile.gettempdir())
+dest=Path(sys.argv[1]) if len(sys.argv)>1 else Path.cwd()
 dest.mkdir(exist_ok=True,parents=True)
 records=[]
 def compare(test,actual,reference):
@@ -66,5 +66,5 @@ with tempfile.TemporaryDirectory() as d:
         perm=stats.permutation_test((ry,),lambda v,axis:np.abs(np.sum(rx*v,axis=axis)),permutation_type="pairings",alternative="greater",n_resamples=np.inf,vectorized=True)
         compare("absolute Spearman permutation p",r["primary_p_value"],perm.pvalue)
         compare("Spearman coefficient",r["spearman"]["rho"],stats.spearmanr(x,y).statistic)
-(dest/"crosscheck-extended.json").write_text(json.dumps(dict(seed=20261212,numpy=np.__version__,scipy=scipy.__version__,records=records),indent=2)+"\n",encoding="utf8",newline="\n")
+(dest/"crosscheck-extended.json").write_text(json.dumps(dict(seed=20261212,numpy=np.__version__,scipy=scipy.__version__,records=records),indent=2),encoding="utf8")
 print("Checked",len(records),"maximum absolute difference",max(r["absolute_error"] for r in records))

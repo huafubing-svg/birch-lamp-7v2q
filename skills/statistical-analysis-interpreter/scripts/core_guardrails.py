@@ -1043,7 +1043,7 @@ def main():
             else:
                 try:
                     result=subprocess.run([sys.executable,"-I","-B",script]+["--output-dir",args.output_dir,"--input-dir",args.input_dir],
-                        stdin=subprocess.DEVNULL,capture_output=True,text=True,encoding="utf8",errors="replace",timeout=90)
+                        capture_output=True,text=True,encoding="utf8",errors="replace",timeout=90)
                     detail=(result.stdout+result.stderr).strip()
                     if result.returncode:errors.append("Domain checks failed: "+detail[:500])
                 except subprocess.TimeoutExpired:

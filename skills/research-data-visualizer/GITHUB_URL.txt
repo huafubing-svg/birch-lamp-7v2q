@@ -1,1 +1,1 @@
-https://github.com/huafubing-svg/scientific-workflow-skills/tree/3b4a3a8341bceec93c24cebf21ec9993c8f6173e/skills/research-data-visualizer
+https://github.com/huafubing-svg/scientific-workflow-skills/tree/main/skills/research-data-visualizer

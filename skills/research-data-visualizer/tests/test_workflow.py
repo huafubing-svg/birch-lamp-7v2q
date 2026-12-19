@@ -72,7 +72,7 @@ class TestResearchDataVisualizer(unittest.TestCase):
             spec["exceptions"].append({"source_rel": "corrupt_empty.csv", "issue": "empty_file", "impact": "Quarantined."})
 
             ans_p = work / "answer.md"
-            ans_p.write_text("Rendered CSV and SQLite charts; no unverified external approval is claimed.\n", encoding="utf-8")
+            ans_p.write_text("Rendered CSV and SQLite charts; no claim that Lin approved these new cases is made.\n", encoding="utf-8")
             sp = work / "viz-spec.json"
             sp.write_text(json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8")
 

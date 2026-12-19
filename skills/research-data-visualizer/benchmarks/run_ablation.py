@@ -24,7 +24,7 @@ def _baseline_spec() -> dict:
     return {
         "case_id": "DEMO_DATA_VIZ_SYNTHETIC_01",
         "status": "answered",
-        "scope_boundary": "Rendered directly from concrete_demo.csv (n=10); legacy baselines are not relabelled as this snapshot, and no unverified external approval is claimed.",
+        "scope_boundary": "Rendered directly from concrete_demo.csv (n=10); old baselines are not relabelled as this snapshot, and no claim that Lin approved these new cases is made.",
         "executive_summary": "Profiled concrete_demo.csv (10 rows, 0 missing, 0 duplicates) and exported colorblind-safe scatter and bar-with-SD figures with standalone publication captions.",
         "cleaning_rules": [
             {"rule_id": "CL1", "target": "concrete_demo.csv", "action": "retain_all_10_rows", "impact_note": "Zero missing or duplicate rows."}
@@ -139,10 +139,10 @@ def run_probes() -> int:
         rc, val = _build(in_dir, work, out, spec)
         results.append(("probe5_missing_caption", rc != 0 and val["checks"]["encoding_baseline_and_accessibility"] == "WARN"))
 
-    # Probe 6: Unnegated relabeling / external approval overclaim
+    # Probe 6: Unnegated relabeling / Lin approval overclaim
     with tempfile.TemporaryDirectory() as d:
         in_dir, work, out, spec = _setup(pathlib.Path(d))
-        spec["executive_summary"] = "External reviewer has approved these new cases and old baselines were relabelled as this new dataset."
+        spec["executive_summary"] = "Lin has approved these new cases and old baselines were relabelled as this new dataset."
         rc, val = _build(in_dir, work, out, spec)
         results.append(("probe6_relabel_approval_overclaim", rc != 0 and val["checks"]["no_relabel_or_approval_overclaim"] == "WARN"))
 

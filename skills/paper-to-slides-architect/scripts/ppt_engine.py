@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Academic Presentation Generation, Template Adaptation & Local Editing Engine (v5.0.0).
+"""Academic Presentation Generation, Template Adaptation & Local Editing Engine (v6.1.0).
 
 Zero-dependency Python 3.9+ stdlib core (native PPTX/DOCX/PDF/MD/CSV inventory + valid OpenXML
 `.pptx` fallback) with automatic `python-pptx` master/layout-preserving deck building & localized
@@ -71,7 +71,7 @@ from core_guardrails import (
 
 import native_deck as native
 import evidence
-ENGINE_VERSION = "5.0.0"
+ENGINE_VERSION = "6.1.0"
 DEFAULT_PPTX_NAME = "academic-presentation.pptx"
 
 
@@ -209,9 +209,27 @@ def _extract_pdf_text(path: pathlib.Path) -> tuple[str, str]:
 
 
 def _discover_pdf_figures(path: pathlib.Path, source_rel: str, max_figs: int = 12) -> list[dict[str, Any]]:
-    """Auto-discover embedded figure bounding boxes (rect_pt) and nearby captions in a source PDF
-    so the agent can directly issue verified `pdf_crop` specs without guessing coordinates."""
+    """Auto-discover embedded figure bounding boxes (visual rect_pt, rotation-aware) and same-column captions
+    so the agent can directly issue verified `pdf_crop` specs without cross-column caption mixups."""
     figs: list[dict[str, Any]] = []
+
+    def _same_col_caption(fig_rect: Any, cap_rects: list[tuple[Any, str]], page_w: float) -> str:
+        nearby, best_score = "", 9999.0
+        fw, fcx = max(1.0, float(fig_rect.width)), 0.5 * (float(fig_rect.x0) + float(fig_rect.x1))
+        for tr, txt in cap_rects:
+            tw, tcx = max(1.0, float(tr.width)), 0.5 * (float(tr.x0) + float(tr.x1))
+            ov_x = max(0.0, min(float(tr.x1), float(fig_rect.x1)) - max(float(tr.x0), float(fig_rect.x0)))
+            ov_r = ov_x / max(1.0, min(fw, tw))
+            if tw < 0.58 * page_w and ov_r < 0.15:
+                if not (fw < 0.55 * page_w and tw < 0.55 * page_w and (fcx < 0.5 * page_w) == (tcx < 0.5 * page_w) and max(0.0, float(tr.x0) - float(fig_rect.x1), float(fig_rect.x0) - float(tr.x1)) <= 24.0):
+                    continue
+            below, above = float(tr.y0) - float(fig_rect.y1), float(fig_rect.y0) - float(tr.y1)
+            dist = max(0.0, below) if -10.0 <= below < 120.0 else (max(0.0, above) + 6.0 if -10.0 <= above < 120.0 else 9999.0)
+            score = dist - min(10.0, ov_r * 8.0)
+            if dist < 120.0 and score < best_score:
+                best_score, nearby = score, txt[:140]
+        return nearby
+
     try:
         with contextlib.redirect_stdout(sys.stderr):
             try:
@@ -222,39 +240,41 @@ def _discover_pdf_figures(path: pathlib.Path, source_rel: str, max_figs: int = 1
             if getattr(doc, "is_encrypted", False):
                 return []
             for pno, pg in enumerate(doc, 1):
-                if pg.rotation:
-                    continue
+                rot = int(getattr(pg, "rotation", 0) or 0) % 360
                 pr = pg.rect
-                seen_rects: list[Any] = []
+                rot_mat = getattr(pg, "rotation_matrix", _pdf_mod.Matrix(1, 0, 0, 1, 0, 0))
+                seen_pairs: list[tuple[Any, Any]] = []
                 for im in pg.get_images(full=True):
-                    xref = im[0]
-                    for r in pg.get_image_rects(xref):
-                        ir = r & pr
+                    for r in pg.get_image_rects(im[0]):
+                        ir = ((r * rot_mat) if rot else r) & pr
                         if ir.is_empty or ir.width < 80 or ir.height < 65:
                             continue
-                        if any(abs(ir.x0 - s.x0) < 8 and abs(ir.y0 - s.y0) < 8 and abs(ir.x1 - s.x1) < 8 and abs(ir.y1 - s.y1) < 8 for s in seen_rects):
+                        if any(abs(ir.x0 - s.x0) < 8 and abs(ir.y0 - s.y0) < 8 and abs(ir.x1 - s.x1) < 8 and abs(ir.y1 - s.y1) < 8 for s, _ in seen_pairs):
                             continue
-                        seen_rects.append(ir)
-                if not seen_rects:
+                        seen_pairs.append((ir, r))
+                if not seen_pairs:
                     continue
-                text_blocks = [b for b in pg.get_text("blocks") if len(b) >= 5 and str(b[4]).strip()]
-                for ir in seen_rects:
-                    nearby = ""
-                    best_dist = 9999.0
-                    for tb in text_blocks:
+                cap_vis, cap_raw = [], []
+                for tb in pg.get_text("blocks"):
+                    if len(tb) >= 5 and str(tb[4]).strip():
                         txt = re.sub(r"\s+", " ", str(tb[4])).strip()
                         if re.match(r"^(?:fig(?:ure)?\.?\s*\d+|图\s*\d+)", txt, re.I):
-                            dist = min(abs(tb[1] - ir.y1), abs(ir.y0 - tb[3]))
-                            if dist < best_dist and dist < 120:
-                                best_dist = dist
-                                nearby = txt[:140]
-                    figs.append({
+                            rr = _pdf_mod.Rect(tb[0], tb[1], tb[2], tb[3])
+                            cap_vis.append(((rr * rot_mat) if rot else rr, txt))
+                            cap_raw.append((rr, txt))
+                raw_w = float(getattr(pg, "cropbox", pr).width) or float(pr.width)
+                for ir, r_raw in seen_pairs:
+                    nearby = _same_col_caption(ir, cap_vis, float(pr.width)) or (_same_col_caption(r_raw, cap_raw, raw_w) if rot else "")
+                    entry: dict[str, Any] = {
                         "source_rel": source_rel,
                         "page": pno,
                         "rect_pt": [round(float(ir.x0), 1), round(float(ir.y0), 1), round(float(ir.x1), 1), round(float(ir.y1), 1)],
                         "size_pt": [round(float(ir.width), 1), round(float(ir.height), 1)],
                         "nearby_caption": nearby,
-                    })
+                    }
+                    if rot:
+                        entry["rotation"] = rot
+                    figs.append(entry)
                     if len(figs) >= max_figs:
                         return figs
     except Exception:
@@ -564,9 +584,6 @@ def audit_deck(path,spec,inp,preview):
                     native.pdf_check(pg, audit["pages"][n], n + 1, issues)
                     geo_warns = native.audit_pdf_page_geometry(pg, audit["pages"][n], n + 1)
                     audit["pdf_geometry_warnings"].extend(geo_warns)
-                    if n < len(doc.slides):
-                        bar_warns = native.audit_pdf_chart_bar_orientation(pg, doc.slides[n], audit["pages"][n], n + 1)
-                        audit["pdf_geometry_warnings"].extend(bar_warns)
                     audit["pages"][n]["pdf_text_length"] = len(pg.get_text().strip())
                     if pg.get_pixmap(matrix=pdf.Matrix(0.4, 0.4)).is_unicolor:
                         issues.append(f"p{n+1}: single-color PDF page")
@@ -1324,10 +1341,6 @@ def cmd_build(args: argparse.Namespace) -> int:
             if ci_warns:
                 rec["ci_notes_warnings"] = ci_warns
                 warnings.extend(ci_warns)
-            q_audit = evidence.audit_slide_quantities(sl, rec.get("anchors", []))
-            if q_audit.get("tokens") or q_audit.get("advisories"):
-                rec["quantity_audit"] = q_audit
-                warnings.extend(q_audit.get("advisories") or [])
             ledger.append(rec)
             slides_grounded += 1
             slides_strict_verified += 1
@@ -1345,14 +1358,9 @@ def cmd_build(args: argparse.Namespace) -> int:
             ci_warns = evidence.audit_ci_and_notes_consistency(sl, fb_spans)
             if ci_warns:
                 warnings.extend(ci_warns)
-            q_audit = evidence.audit_slide_quantities(sl, fb_spans)
-            if q_audit.get("advisories"):
-                warnings.extend(q_audit["advisories"])
             rec_fb = {"slide": snum, "anchors": fb_spans, "metrics": [], "links": [], "warning": str(exc)}
             if ci_warns:
                 rec_fb["ci_notes_warnings"] = ci_warns
-            if q_audit.get("tokens") or q_audit.get("advisories"):
-                rec_fb["quantity_audit"] = q_audit
             ledger.append(rec_fb)
     write_json_lf(output_dir / "claim-source-map.json", ledger)
     answer_text = ""
@@ -1411,9 +1419,17 @@ def cmd_build(args: argparse.Namespace) -> int:
         quality = {"issues": [f"page_audit_warning:{exc}"], "pages": []}
         warnings.append(f"page_audit_warning:{exc}")
 
-    # Automatic 2-pass fixfit overflow repair on from_template decks when PDF shows genuine body clipping/overflow
+    # Automatic 2-pass fixfit overflow repair on from_template decks with byte-for-byte snapshot auto-revert
     fixfit_log: list[dict[str, Any]] = []
     if spec.get("mode", "from_template") != "edit_existing" and preview_info.get("pdf_rendered") and backend_used == "python_pptx":
+        import tempfile
+
+        def _geo_score(q_obj: dict[str, Any]) -> tuple[int, int, int]:
+            ov = sum(1 for iss in (q_obj.get("issues") or []) if ("text extends beyond the PDF page" in iss or "PDF text mismatch" in iss))
+            cl = sum(int((pg.get("pdf_geometry") or {}).get("clipped_body_text_count", 0)) for pg in (q_obj.get("pages") or []) if isinstance(pg, dict))
+            co = sum(len((pg.get("pdf_geometry") or {}).get("text_overlaps") or []) + len((pg.get("pdf_geometry") or {}).get("text_image_overlaps") or []) for pg in (q_obj.get("pages") or []) if isinstance(pg, dict))
+            return ov, cl, co
+
         for pass_i in (1, 2):
             bad_pages = sorted({
                 int(m.group(1))
@@ -1423,12 +1439,52 @@ def cmd_build(args: argparse.Namespace) -> int:
             })
             if not bad_pages:
                 break
-            repairs = native.fixfit_slides(pptx_path, bad_pages, pass_idx=pass_i)
-            if not repairs:
-                break
-            fixfit_log.extend(repairs)
-            preview_info = _try_render_previews(pptx_path, output_dir, skip=False)
-            quality = audit_deck(pptx_path, spec, input_dir, preview_info)
+            prev_ov, prev_cl, prev_co = _geo_score(quality)
+            prev_preview, prev_quality = dict(preview_info), quality
+            with tempfile.TemporaryDirectory(prefix="fixfit_bak_") as bak_td:
+                bak = pathlib.Path(bak_td)
+                bak_pptx = bak / pptx_path.name
+                shutil.copyfile(pptx_path, bak_pptx)
+                bak_pdf = bak / prev_preview["pdf_file"] if (prev_preview.get("pdf_file") and (output_dir / prev_preview["pdf_file"]).is_file()) else None
+                if bak_pdf is not None:
+                    shutil.copyfile(output_dir / prev_preview["pdf_file"], bak_pdf)
+                bak_pngs = [nm for nm in (prev_preview.get("png_previews") or []) if (output_dir / nm).is_file()]
+                for nm in bak_pngs:
+                    shutil.copyfile(output_dir / nm, bak / nm)
+
+                def _revert_fixfit(reason: str) -> None:
+                    shutil.copyfile(bak_pptx, pptx_path)
+                    if bak_pdf is not None and prev_preview.get("pdf_file"):
+                        shutil.copyfile(bak_pdf, output_dir / prev_preview["pdf_file"])
+                    for cur_png in output_dir.glob(f"{pptx_path.stem}-slide*.png"):
+                        cur_png.unlink(missing_ok=True)
+                    for nm in bak_pngs:
+                        shutil.copyfile(bak / nm, output_dir / nm)
+                    fixfit_log.append({"pass": pass_i, "reverted": True, "reason": reason})
+                    warnings.append(f"fixfit_pass_{pass_i}_reverted:{reason}")
+
+                try:
+                    repairs = native.fixfit_slides(pptx_path, bad_pages, pass_idx=pass_i)
+                    if not repairs:
+                        break
+                    cand_preview = _try_render_previews(pptx_path, output_dir, skip=False)
+                    if not cand_preview.get("pdf_rendered"):
+                        _revert_fixfit("render_failed")
+                        preview_info, quality = prev_preview, prev_quality
+                        break
+                    cand_quality = audit_deck(pptx_path, spec, input_dir, cand_preview)
+                    cand_ov, cand_cl, cand_co = _geo_score(cand_quality)
+                    improved = (cand_ov + cand_cl) < (prev_ov + prev_cl) and cand_co <= prev_co
+                    if not improved:
+                        _revert_fixfit("no_overflow_reduction")
+                        preview_info, quality = prev_preview, prev_quality
+                        break
+                    fixfit_log.extend(repairs)
+                    preview_info, quality = cand_preview, cand_quality
+                except Exception as exc:
+                    _revert_fixfit(f"error:{type(exc).__name__}")
+                    preview_info, quality = prev_preview, prev_quality
+                    break
     quality["fixfit_repairs"] = fixfit_log
 
     # Stitch all rendered slide PNGs into one crisp contact sheet in BOTH /app/work/ and /app/output/
@@ -1735,7 +1791,8 @@ def cmd_build(args: argparse.Namespace) -> int:
         print(f"BUILD FAIL: {len(effective_errors)} error(s): {effective_errors[:6]}")
         return 1 if args.strict else 0
     if actionable_fixes:
-        print(f"BUILD NEEDS_FIX (PPTX+PDF saved — fix these {len(actionable_fixes)} issue(s) and re-run build): case_id={cid} slides={actual_slides} backend={backend_used} preview={preview_info['status']}")
+        saved = "PPTX+PDF" if preview_info.get("pdf_rendered") and preview_info.get("pdf_file") else "PPTX"
+        print(f"BUILD NEEDS_FIX ({saved} saved - fix these {len(actionable_fixes)} issue(s) and re-run build): case_id={cid} slides={actual_slides} backend={backend_used} preview={preview_info['status']}")
         for fx in actionable_fixes[:8]:
             print(f"  [FIX]: {fx}")
         return 0

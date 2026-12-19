@@ -55,7 +55,7 @@ class TestStatsV5Upgrades(unittest.TestCase):
             spec = {
                 "case_id": "V5-STAT-CONTRACT",
                 "study_design": "observational_dataset",
-                "dataset_provenance_notes": "External reviewer has approved these new cases.",
+                "dataset_provenance_notes": "Lin has approved these new cases.",
                 "cleaning_rules": [{"rule_id": "CR1", "target": "obs.csv", "policy": "Retain all 12 rows."}],
                 "analyses": [
                     {"analysis_id": "AN1", "analysis_type": "two_group_comparison", "source_rel": "obs.csv", "y_col": "y", "group_col": "grp", "group_a": "B", "group_b": "A", "reported_n": 12},
